@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Il tuo mixtape</title>
+<style>
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100vh;color:#fff;font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",Roboto,sans-serif;background:#222;-webkit-tap-highlight-color:transparent}
+#bg{position:fixed;inset:0;z-index:-1;background:linear-gradient(180deg,var(--c1,#444),var(--c2,#141414));transition:background .4s}
+main{max-width:520px;margin:0 auto;padding:max(24px,env(safe-area-inset-top)) 20px 60px}
+#cover{display:block;width:min(100%,340px);aspect-ratio:1;margin:0 auto;border-radius:12px;object-fit:cover;background:rgba(255,255,255,.12);box-shadow:0 18px 45px rgba(0,0,0,.45);transform:scale(.88);transition:transform .35s}
+#cover.on{transform:none}
+h1{font-size:24px;margin:22px 0 0;text-align:center}
+#now{text-align:center;opacity:.75;margin:4px 0 0;min-height:44px}
+input[type=range]{width:100%;accent-color:#fff;margin:12px 0 0;height:28px}
+.time{display:flex;justify-content:space-between;font-size:13px;opacity:.65}
+.ctl{display:flex;justify-content:center;align-items:center;gap:34px;margin:6px 0 20px}
+button,a.dl{font:inherit;color:#fff;background:none;border:0;cursor:pointer;display:grid;place-items:center;text-decoration:none}
+.ctl button{width:64px;height:64px}
+#all{width:100%;min-height:50px;border-radius:12px;background:rgba(255,255,255,.18);font-weight:600}
+#msg{font-size:14px;text-align:center;opacity:.85;min-height:20px;margin:8px 0}
+ol{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;gap:8px;border-bottom:1px solid rgba(255,255,255,.16)}
+li .song{flex:1;display:flex;gap:14px;text-align:left;justify-content:start;align-items:center;min-height:56px;padding:6px 0}
+li .n{width:20px;opacity:.55;flex:none}
+li small{display:block;opacity:.6}
+li.cur .song{font-weight:700}
+li.cur .n{opacity:1}
+a.dl{width:44px;height:44px;flex:none}
+#note{margin-top:28px;white-space:pre-line;text-align:center;font-style:italic}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<main>
+  <img id="cover" alt="Copertina" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">
+  <h1 id="title"></h1>
+  <p id="now"></p>
+  <div id="player">
+    <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Posizione">
+    <div class="time"><span id="t1">0:00</span><span id="t2">0:00</span></div>
+    <div class="ctl">
+      <button id="prev" aria-label="Precedente"><svg width="36" height="36" viewBox="0 0 24 24" fill="#fff"><path d="M11 6v12L2.500 12zM21 6v12l-8.500-6z"/></svg></button>
+      <button id="play" aria-label="Play"><svg width="48" height="48" viewBox="0 0 24 24" fill="#fff" id="ic"></svg></button>
+      <button id="next" aria-label="Successiva"><svg width="36" height="36" viewBox="0 0 24 24" fill="#fff"><path d="M13 6v12l8.500-6zM3 6v12l8.500-6z"/></svg></button>
+    </div>
+    <button id="all">Scarica tutto il mixtape</button>
+    <p id="msg" role="status"></p>
+    <ol id="list"></ol>
+    <p id="note"></p>
+  </div>
+</main>
+<script src="mixtape.js"></script>
+<script src="jszip.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const id=location.hash.slice(1).toLowerCase(), M=MIXTAPE[id];
+const PLAY='<path d="M7 4v16l13-8z"/>', PAUSE='<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
+addEventListener('hashchange',()=>location.reload());
+
+// legge copertina e artista dall'inizio del file MP3 (tag ID3)
+async function tags(url){
+  const res=await fetch(url);if(!res.ok)throw 0;
+  const rd=res.body.getReader();let buf=new Uint8Array(0),need=10;
+  while(buf.length<need){
+    const {done,value}=await rd.read();if(done)break;
+    const n=new Uint8Array(buf.length+value.length);n.set(buf);n.set(value,buf.length);buf=n;
+    if(need===10&&buf.length>=10){
+      if(String.fromCharCode(...buf.slice(0,3))!=='ID3')break;
+      need=10+((buf[6]<<21)|(buf[7]<<14)|(buf[8]<<7)|buf[9]);
+    }
+  }
+  rd.cancel();
+  const out={};if(need===10)return out;
+  const ver=buf[3],old=ver===2,head=old?6:10;
+  const text=b=>new TextDecoder(['latin1','utf-16','utf-16be','utf-8'][b[0]]||'latin1').decode(b.slice(1)).replace(/\0+$/,'').replace(/\0/g,', ');
+  let p=10;if(!old&&(buf[5]&64))p+=ver===4?((buf[10]<<21)|(buf[11]<<14)|(buf[12]<<7)|buf[13]):4+((buf[11]<<16)|(buf[12]<<8)|buf[13]);
+  while(p+head<=Math.min(need,buf.length)){
+    const name=String.fromCharCode(...buf.slice(p,p+(old?3:4)));
+    if(!/^[A-Z0-9]+$/.test(name))break;
+    const b=buf.slice(p+(old?3:4),p+(old?6:8));
+    const size=old?(b[0]<<16|b[1]<<8|b[2]):ver===4?(b[0]<<21|b[1]<<14|b[2]<<7|b[3]):(b[0]*16777216+(b[1]<<16|b[2]<<8|b[3]));
+    const d=buf.slice(p+head,p+head+size);p+=head+size;
+    if(name==='TPE1'||name==='TP1')out.artist=text(d);
+    if((name==='APIC'||name==='PIC')&&!out.art){
+      const enc=d[0];let i=1,mime='image/jpeg';
+      if(old){mime=String.fromCharCode(...d.slice(1,4))==='PNG'?'image/png':mime;i=4}
+      else{const e=d.indexOf(0,1);mime=String.fromCharCode(...d.slice(1,e))||mime;i=e+1}
+      i++;
+      if(enc===1||enc===2){while(i+1<d.length&&(d[i]||d[i+1]))i+=2;i+=2}else{while(i<d.length&&d[i])i++;i++}
+      out.art=URL.createObjectURL(new Blob([d.slice(i)],{type:mime.includes('/')?mime:'image/'+mime}));
+    }
+  }
+  return out;
+}
+
+// sfondo preso dai colori della copertina
+function paint(){
+  const img=$('cover');if(img.naturalWidth<2)return;
+  const c=document.createElement('canvas');c.width=c.height=32;
+  const x=c.getContext('2d');x.drawImage(img,0,0,32,32);
+  const d=x.getImageData(0,0,32,32).data;let r=0,g=0,b=0,w=0;
+  for(let i=0;i<d.length;i+=4){const k=(Math.max(d[i],d[i+1],d[i+2])-Math.min(d[i],d[i+1],d[i+2]))/255+.05;r+=d[i]*k;g+=d[i+1]*k;b+=d[i+2]*k;w+=k}
+  r/=w;g/=w;b/=w;
+  const max=Math.max(r,g,b,1),mix=f=>'rgb('+[r,g,b].map(v=>Math.round(v*f))+')';
+  const f=Math.min(1,135/max);
+  $('bg').style.setProperty('--c1',mix(f));$('bg').style.setProperty('--c2',mix(f*.3));
+  document.body.style.background=mix(f*.3);
+}
+
+if(!M){
+  $('title').textContent='Scansiona il tuo QR code';$('player').hidden=true;$('cover').hidden=true;
+}else{
+  const songs=M.canzoni.map(f=>({file:f,title:f.replace(/\.mp3$/i,''),url:id+'/'+encodeURIComponent(f),artist:''}));
+  const au=new Audio();let cur=0;
+  const fmt=s=>isFinite(s)?Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0'):'0:00';
+  document.title=$('title').textContent='Mixtape di '+M.nome;
+  $('note').textContent=M.dedica;
+  songs.forEach((s,i)=>{
+    const li=document.createElement('li');
+    li.innerHTML='<button class="song"><span class="n">'+(i+1)+'</span><span><span class="t"></span><small></small></span></button><a class="dl"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff"><path d="M11 3h2v10l3.500-3.500 1.400 1.400L12 16.800l-5.900-5.900 1.400-1.400L11 13zM4 18h16v2H4z"/></svg></a>';
+    li.querySelector('.t').textContent=s.title;
+    const a=li.querySelector('a');a.href=s.url;a.download=s.file;a.setAttribute('aria-label','Scarica '+s.title);
+    li.querySelector('button').onclick=()=>load(i,true);
+    $('list').append(li);s.li=li;
+  });
+  function show(){
+    const s=songs[cur],art=s.art||songs[0].art;
+    if(art&&$('cover').src!==art)$('cover').src=art;
+    $('now').textContent=s.title+(s.artist?' · '+s.artist:'');
+    if('mediaSession' in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.title,artist:s.artist,album:$('title').textContent,artwork:art?[{src:art}]:[]});
+  }
+  function load(i,go){
+    cur=(i+songs.length)%songs.length;au.src=songs[cur].url;
+    songs.forEach((s,k)=>s.li.classList.toggle('cur',k===cur));show();
+    if(go)au.play().catch(()=>{});
+  }
+  const icon=()=>{$('ic').innerHTML=au.paused?PLAY:PAUSE;$('cover').classList.toggle('on',!au.paused);$('play').setAttribute('aria-label',au.paused?'Play':'Pausa')};
+  $('cover').onload=paint;
+  $('play').onclick=()=>au.paused?au.play().catch(()=>{}):au.pause();
+  $('prev').onclick=()=>au.currentTime>3?au.currentTime=0:load(cur-1,!au.paused);
+  $('next').onclick=()=>load(cur+1,!au.paused);
+  au.onplay=au.onpause=icon;
+  au.onended=()=>cur<songs.length-1?load(cur+1,true):icon();
+  au.onloadedmetadata=()=>$('t2').textContent=fmt(au.duration);
+  au.ontimeupdate=()=>{$('t1').textContent=fmt(au.currentTime);$('seek').value=au.currentTime/au.duration*1000||0};
+  au.onerror=()=>$('msg').textContent='Non trovo il file: '+songs[cur].file;
+  $('seek').oninput=e=>{if(au.duration)au.currentTime=e.target.value/1000*au.duration};
+  if('mediaSession' in navigator){navigator.mediaSession.setActionHandler('previoustrack',()=>load(cur-1,true));navigator.mediaSession.setActionHandler('nexttrack',()=>load(cur+1,true))}
+  icon();load(0,false);
+  (async()=>{for(const s of songs){try{const t=await tags(s.url);s.art=t.art;s.artist=t.artist||'';s.li.querySelector('small').textContent=s.artist;show()}catch(e){}}})();
+
+  $('all').onclick=async()=>{
+    const btn=$('all');btn.disabled=true;
+    try{
+      const zip=new JSZip(),folder='Mixtape di '+M.nome,dir=zip.folder(folder);
+      const names=songs.map((s,i)=>String(i+1).padStart(2,'0')+' - '+s.file);
+      for(let i=0;i<songs.length;i++){
+        $('msg').textContent='Preparo la canzone '+(i+1)+' di '+songs.length+'…';
+        const r=await fetch(songs[i].url);if(!r.ok)throw new Error(songs[i].file);
+        dir.file(names[i],await r.blob());
+      }
+      dir.file(folder+'.m3u8','#EXTM3U\n'+names.map((n,i)=>'#EXTINF:-1,'+songs[i].title+'\n'+n).join('\n')+'\n');
+      const a=document.createElement('a');a.href=URL.createObjectURL(await zip.generateAsync({type:'blob'}));a.download=folder+'.zip';
+      document.body.append(a);a.click();a.remove();
+      $('msg').textContent='Fatto! Trovi lo zip nei tuoi download.';
+    }catch(e){$('msg').textContent='Download non riuscito, riprova.'}
+    btn.disabled=false;
+  };
+}
+</script>
+</body>
+</html>
